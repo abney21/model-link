@@ -1,0 +1,12 @@
+# model-link configuration
+# Each [[models]] block becomes one symlink under the cache root.
+
+cache_root = "~/.cache/model-link"
+
+[[models]]
+name = "alpha"
+source = "~/models/alpha"
+
+[[models]]
+name = "beta"
+source = "/srv/models/beta"
