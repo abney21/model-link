@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd)
+# shellcheck source=../lib/checks.sh
+. "$ROOT_DIR/lib/checks.sh"
+
+VERSION="0.3.0"
+CONFIG="$ROOT_DIR/config/models.toml"
+CACHE_ROOT="${MODEL_LINK_CACHE:-$HOME/.cache/model-link}"
+ROOT_SET=0
+ACTION="status"
+DRY_RUN=0
+VERBOSE=0
+MODEL_NAMES=()
+MODEL_SOURCES=()
+
+usage() {
+  cat <<'EOF'
+model-link - link model directories into a stable cache path
+
+usage: model-link [options] <action>
+
+actions:
+  link      create or refresh one symlink per configured model
+  unlink    remove the symlinks this tool created
+  status    report linked, missing, and conflicting entries (default)
+
+options:
+  -c, --config PATH   configuration file (default: config/models.toml)
+  -r, --root PATH     cache root (default: $MODEL_LINK_CACHE or ~/.cache/model-link)
+  -n, --dry-run       print planned changes without touching the filesystem
+  -v, --verbose       log resolved paths for every entry
+  -h, --help          show this message
+      --version       print the version and exit
+EOF
+}
+
+parse_config() {
+  local file="$1"
+  local line name="" source=""
+  [ -f "$file" ] || die "config not found: $file"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    if [ -z "$line" ]; then
+      continue
+    fi
+    case "$line" in
+      "[[models]]")
+        if [ -n "$name" ]; then
+          MODEL_NAMES+=("$name")
+          MODEL_SOURCES+=("$source")
+        fi
+        name=""
+        source=""
+        ;;
+      name*=*) name=$(strip_quotes "${line#*=}") ;;
+      source*=*) source=$(strip_quotes "${line#*=}") ;;
+      cache_root*=*)
+        if [ "$ROOT_SET" -eq 0 ]; then
+          CACHE_ROOT=$(strip_quotes "${line#*=}")
+        fi
+        ;;
+    esac
+  done < "$file"
+  if [ -n "$name" ]; then
+    MODEL_NAMES+=("$name")
+    MODEL_SOURCES+=("$source")
+  fi
+  if [ "${#MODEL_NAMES[@]}" -eq 0 ]; then
+    die "no models defined in $file"
+  fi
+}
+
+link_one() {
+  local name="$1"
+  local source="$2"
+  local target="$CACHE_ROOT/$name"
+  local resolved current
+  source=$(expand_tilde "$source")
+  require_dir "$source" "source for $name"
+  resolved=$(realpath_portable "$source")
+  if [ -L "$target" ]; then
+    current=$(readlink "$target")
+    if [ "$current" = "$resolved" ]; then
+      debug "unchanged $name -> $resolved"
+      return 0
+    fi
+    log "refresh $name -> $resolved"
+  elif [ -e "$target" ]; then
+    die "refusing to replace non-symlink at $target"
+  else
+    log "create $name -> $resolved"
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    return 0
+  fi
+  mkdir -p -- "$CACHE_ROOT"
+  ln -sfn -- "$resolved" "$target"
+}
+
+unlink_one() {
+  local name="$1"
+  local target="$CACHE_ROOT/$name"
+  if [ ! -L "$target" ]; then
+    debug "skip $name (no link at $target)"
+    return 0
+  fi
+  log "remove $name -> $(readlink "$target")"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    return 0
+  fi
+  rm -f -- "$target"
+}
+
+status_one() {
+  local name="$1"
+  local source="$2"
+  local target="$CACHE_ROOT/$name"
+  source=$(expand_tilde "$source")
+  if [ -L "$target" ]; then
+    printf '%-20s linked -> %s\n' "$name" "$(readlink "$target")"
+  elif [ -e "$target" ]; then
+    printf '%-20s conflict (not a symlink)\n' "$name"
+  else
+    printf '%-20s missing (expected %s)\n' "$name" "$source"
+  fi
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -c|--config) CONFIG="${2:?missing value for --config}"; shift 2 ;;
+    -r|--root) CACHE_ROOT="${2:?missing value for --root}"; ROOT_SET=1; shift 2 ;;
+    -n|--dry-run) DRY_RUN=1; shift ;;
+    -v|--verbose) VERBOSE=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --version) printf 'model-link %s\n' "$VERSION"; exit 0 ;;
+    link|unlink|status) ACTION="$1"; shift ;;
+    -*) die "unknown option: $1" ;;
+    *) die "unknown action: $1" ;;
+  esac
+done
+
+parse_config "$CONFIG"
+CACHE_ROOT=$(expand_tilde "$CACHE_ROOT")
+
+case "$ACTION" in
+  link)
+    ensure_writable "$CACHE_ROOT"
+    for i in "${!MODEL_NAMES[@]}"; do
+      link_one "${MODEL_NAMES[$i]}" "${MODEL_SOURCES[$i]}"
+    done
+    ;;
+  unlink)
+    for i in "${!MODEL_NAMES[@]}"; do
+      unlink_one "${MODEL_NAMES[$i]}"
+    done
+    ;;
+  status)
+    for i in "${!MODEL_NAMES[@]}"; do
+      status_one "${MODEL_NAMES[$i]}" "${MODEL_SOURCES[$i]}"
+    done
+    ;;
+esac
