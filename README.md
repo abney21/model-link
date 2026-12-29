@@ -62,6 +62,7 @@ root, existing non-symlink at the target), `2` argument error.
 - source directory must exist and be a directory
 - cache root must be writable, or creatable from its nearest existing parent
 - an existing non-symlink at the target path is never replaced
+- a link that already points at the same real path is left alone
 
 ## Tests
 
@@ -74,4 +75,6 @@ The harness builds throwaway model trees under `mktemp -d`, runs `link`,
 ## Notes
 
 Symlinks are resolved with `cd`/`pwd -P`, so no GNU `realpath` is required.
-Nothing is downloaded; the tool only reads the config and the filesystem.
+A link is only refreshed when the resolved target changes; everything else is
+left untouched. Nothing is downloaded; the tool reads the config and the
+filesystem only.
